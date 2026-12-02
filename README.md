@@ -21,8 +21,8 @@ Solar Mask Generator is a free, open-source alternative that runs directly in yo
 - 📷 **Live camera viewfinder** with crosshair reticle and corner brackets
 - 🧭 **Real-time compass** — animated rose with needle, updates live
 - 📐 **Azimuth & elevation readout** — displayed to 0.1° (not a guarantee of accuracy)
-- 💾 **Steady capture** — averages recent orientation readings when the phone is held still
-- 📈 **Live horizon graph** — shows recorded points, nearby segments, and the current heading
+- 💾 **Steady capture** — uses a recent stable reading from before the tap, or waits up to 750 ms for stability
+- 📈 **Camera horizon overlay** — projects recorded points and nearby segments onto the live camera view, with adjustable field of view
 - 📋 **Points review** — undo the latest point or delete individual points before export
 - 📥 **CSV export** — copy or download points sorted by azimuth, compatible with Solar Mask and PVGIS
 - 🌐 **English and French** — follows the browser language when supported, otherwise defaults to English
@@ -52,12 +52,16 @@ Stay at your measurement point (pool edge, terrace, rooftop…) and turn to surv
 
 1. Aim the crosshair at the top of each obstacle on the skyline
 2. Hold still until the status says **Steady — ready to record**
-3. Tap **Record** to capture the point — a flash confirms the capture
+3. Tap **Record** — the app uses a stable reading from 100–400 ms before the touch to avoid tap-induced movement. If none is available, keep aiming at the target: it waits up to 750 ms for a fresh stable reading. Record is disabled while waiting. A flash confirms a successful capture; a timeout records nothing.
 4. Repeat every 10–15° around the full 360°, adding more points where the horizon is complex
 
 > **Tip:** Hold the phone as you would to take a photo. The elevation is 0° when the rear camera points horizontally; positive values mean the obstacle is above the horizon. If rotation-rate data is unavailable or its permission is denied, the status says **orientation only** and stability is assessed from orientation readings alone.
 
-The graph shows elevation from −90° to +90° and azimuth from north (0°) through east, south and west back to north (360°). The cyan line is your current heading; green dots are captured points. Only points at most 30° apart are connected, so gaps remain visible, including across north. **Undo** removes the most recently captured point.
+Green dots and lines show your recorded horizon directly over the live camera view as you turn and tilt the phone. Only points at most 30° apart are connected, including across north. **Undo** removes the most recently captured point.
+
+Use **Camera horizontal FOV** to align recorded points with visible landmarks away from the crosshair. This is the horizontal field of view of the full camera image before the preview is cropped to fill the screen. The starting value is 65°; browsers generally do not expose the real camera field of view. Adjust until the spacing matches. FOV affects only the overlay, not captured angles or CSV data. Retune after changing cameras or orientation if necessary.
+
+The overlay is approximate: compass error, sensor latency, lens distortion and camera/sensor alignment can still cause drift. Stay at the same measurement position. When camera or orientation data is unavailable or stale, the overlay is hidden rather than left at an incorrect position.
 
 ### 4 — Export
 

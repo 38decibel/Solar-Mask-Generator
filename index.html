@@ -37,6 +37,12 @@
     pointer-events: none;
   }
   #reticle .reticle-lines { width: 100%; height: 100%; }
+  #horizon-overlay {
+    position: fixed; inset: 0;
+    width: 100%; height: 100%;
+    z-index: 5; pointer-events: none;
+    overflow: hidden;
+  }
   #reticle .reticle-center {
     position: absolute; top: 50%; left: 50%;
     width: 14vmin; height: 14vmin;
@@ -170,8 +176,12 @@
     color: var(--amber);
     font: 600 10px/1 var(--mono);
   }
-  #horizon-panel svg { display: block; width: 100%; height: 72px; }
-  #horizon-panel text { fill: rgba(255,184,0,0.8); font: 10px var(--mono); }
+  #fov-control {
+    display: flex; align-items: center; gap: 8px; margin-top: 6px;
+    font: 12px/1.3 var(--sans);
+  }
+  #camera-fov { flex: 1; min-width: 40px; accent-color: var(--green); }
+  #overlay-hint { margin-top: 5px; font: 11px/1.3 var(--sans); }
   .horizon-header, .modal-header {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
   }
@@ -400,7 +410,6 @@
     background: rgba(0,0,0,0.5); color: #fff; font: 13px/1.5 var(--mono);
   }
   @media (max-height: 600px) {
-    #horizon-panel svg { height: 50px; }
     #bottom-bar { gap: 4px; }
     #btn-capture, #btn-export, #btn-reset { height: 48px; }
   }
@@ -409,6 +418,8 @@
 <body>
 
 <video id="video" autoplay playsinline muted></video>
+<svg id="horizon-overlay" xmlns="http://www.w3.org/2000/svg" role="img"
+     aria-label="Recorded horizon over the camera view" data-i18n-aria-label="overlayLabel"></svg>
 
 <!-- Reticle SVG -->
 <div id="reticle" aria-hidden="true">
@@ -460,12 +471,17 @@
   <div id="bottom-bar">
     <div id="horizon-panel" aria-label="Solar horizon profile" data-i18n-aria-label="horizonLabel">
       <div class="horizon-header">
-        <span data-i18n="horizonTitle">SOLAR HORIZON · lines connect nearby points</span>
+        <span data-i18n="horizonTitle">RECORDED HORIZON · approximate overlay</span>
         <select class="language-select" aria-label="Language" data-i18n-aria-label="language">
           <option value="en">English</option><option value="fr">Français</option>
         </select>
       </div>
-      <svg id="horizon-graph" viewBox="0 0 360 100" preserveAspectRatio="none" role="img" aria-label="Profile of recorded points from 0 to 360 degrees" data-i18n-aria-label="graphLabel"></svg>
+      <div id="fov-control">
+        <label for="camera-fov" data-i18n="fovLabel">Camera horizontal FOV</label>
+        <input id="camera-fov" type="range" min="30" max="110" step="1" value="65" aria-describedby="overlay-hint">
+        <output id="fov-value" for="camera-fov">65°</output>
+      </div>
+      <div id="overlay-hint" data-i18n="overlayHint">Adjust FOV to align green points with landmarks. Before crop; alignment is approximate.</div>
     </div>
     <div id="sensor-status" role="status" aria-live="polite">
       <span id="status-text">Starting…</span>
@@ -553,11 +569,16 @@ const translations = {
     azimuth: 'Azimuth',
     elevation: 'Elevation',
     horizonLabel: 'Solar horizon profile',
-    horizonTitle: 'SOLAR HORIZON · lines connect nearby points',
-    graphLabel: 'Profile of recorded points from 0 to 360 degrees',
+    horizonTitle: 'RECORDED HORIZON · approximate overlay',
+    overlayLabel: 'Recorded horizon over the camera view',
+    fovLabel: 'Camera horizontal FOV',
+    overlayHint: 'Adjust FOV to align green points with landmarks. Before crop; alignment is approximate.',
     retry: 'Retry',
     undo: 'Undo',
     capture: 'Record',
+    captureWaiting: 'Hold steady — recording automatically (up to 750 ms)…',
+    captureTimeout: 'Not recorded: no steady reading within 750 ms. Try again.',
+    captureCancelled: 'Recording cancelled.',
     deleteAll: 'Delete all points',
     deletePoint: 'Delete point',
     splashDescription: 'Solar horizon survey — camera and motion sensor access required.',
@@ -598,11 +619,16 @@ const translations = {
     azimuth: 'Azimut',
     elevation: 'Élévation',
     horizonLabel: 'Profil du masque solaire',
-    horizonTitle: 'MASQUE SOLAIRE · traits pour les points proches',
-    graphLabel: 'Profil des points enregistrés de 0 à 360 degrés',
+    horizonTitle: 'HORIZON ENREGISTRÉ · superposition approximative',
+    overlayLabel: 'Horizon enregistré superposé à la caméra',
+    fovLabel: 'Champ horizontal caméra',
+    overlayHint: 'Ajustez le champ pour aligner les points verts sur les repères. Avant recadrage ; alignement approximatif.',
     retry: 'Réessayer',
     undo: 'Annuler',
     capture: 'Enregistrer',
+    captureWaiting: 'Restez immobile — enregistrement automatique (750 ms maximum)…',
+    captureTimeout: 'Non enregistré : aucune mesure stable en 750 ms. Réessayez.',
+    captureCancelled: 'Enregistrement annulé.',
     deleteAll: 'Supprimer tous les points',
     deletePoint: 'Supprimer le point',
     splashDescription: 'Relevé de masque solaire — accès à la caméra et aux capteurs de mouvement requis.',
@@ -661,6 +687,14 @@ let motionAttached = false;
 let motionPermissionGranted = false;
 let lastMotionTime = 0;
 let rotationSpeed = 0;
+let stableReadings = [];
+let pointerReading = null;
+let captureDeadline = 0;
+let captureNotice = '';
+let captureNoticeUntil = 0;
+const PRE_TAP_GUARD = 100;
+const PRE_TAP_MAX_AGE = 400;
+const CAPTURE_TIMEOUT = 750;
 const SAMPLE_WINDOW = 900;
 const MIN_STABLE_TIME = 650;
 const SENSOR_TIMEOUT = 1500;
@@ -668,7 +702,8 @@ const MAX_SAMPLE_GAP = 500;
 const MAX_AZ_DEVIATION = 1.5;
 const MAX_EL_DEVIATION = 1;
 const MAX_ROTATION_SPEED = 3;
-const MAX_GRAPH_GAP = 30;
+const MAX_HORIZON_GAP = 30;
+let cameraPose = null;
 // ── DOM refs ────────────────────────────────────────────────────────────────
 const video       = document.getElementById('video');
 const azVal       = document.getElementById('az-val');
@@ -680,7 +715,8 @@ const flash       = document.getElementById('flash');
 const permScreen  = document.getElementById('perm-screen');
 const modal       = document.getElementById('modal');
 const tbody       = document.getElementById('points-tbody');
-const graph       = document.getElementById('horizon-graph');
+const horizonOverlay = document.getElementById('horizon-overlay');
+const cameraFov = document.getElementById('camera-fov');
 const statusBox   = document.getElementById('sensor-status');
 const statusText  = document.getElementById('status-text');
 const retryButton = document.getElementById('btn-retry');
@@ -691,8 +727,6 @@ const copyStatus  = document.getElementById('copy-status');
 const copyButton  = document.getElementById('btn-copy-csv');
 let copyPending = false;
 let copyStatusKey = '';
-let graphWidth = 0;
-let graphHeight = 0;
 
 function setLanguage(value) {
   if (!Object.prototype.hasOwnProperty.call(translations, value)) return;
@@ -736,6 +770,22 @@ function getMeasurement(now) {
 function updateHUD() {
   const now = performance.now();
   const measurement = getMeasurement(now);
+  const captureAvailable = cameraReady && !cameraError && !sensorError &&
+    !document.hidden && now - lastSensorTime <= MAX_SAMPLE_GAP && lastSensorTime > 0;
+  if (captureDeadline) {
+    if (!captureAvailable) {
+      captureDeadline = 0;
+      captureNotice = 'captureCancelled';
+      captureNoticeUntil = now + 2500;
+    } else if (now >= captureDeadline) {
+      captureDeadline = 0;
+      captureNotice = 'captureTimeout';
+      captureNoticeUntil = now + 2500;
+    } else if (measurement && measurement.stable) {
+      captureDeadline = 0;
+      saveMeasurement(measurement);
+    }
+  }
   azVal.innerHTML = measurement ? `${fmt(measurement.az)}<span>°</span>` : '---<span>°</span>';
   elVal.innerHTML = measurement ? `${fmt(measurement.el)}<span>°</span>` : '--<span>°</span>';
   if (measurement) compass.style.transform = `rotate(${-measurement.az}deg)`;
@@ -760,12 +810,14 @@ function updateHUD() {
   } else {
     message = t(measurement.motionAvailable ? 'ready' : 'readyOrientation');
   }
+  if (captureDeadline) message = t('captureWaiting');
+  else if (captureNotice && now < captureNoticeUntil) message = t(captureNotice);
   const ready = !!measurement && measurement.stable && cameraReady && !cameraError && !sensorError;
   if (statusText.textContent !== message) statusText.textContent = message;
   statusBox.classList.toggle('ready', ready);
   retryButton.hidden = !retry || starting;
-  captureButton.disabled = !ready;
-  renderGraph(measurement);
+  captureButton.disabled = !!captureDeadline || !captureAvailable;
+  renderHorizon();
 }
 
 function updateBar() {
@@ -777,55 +829,71 @@ function updateBar() {
     azBar.textContent = t('lastPoint', { az: fmt(last.az), el: fmt(last.el) });
   }
   undoButton.disabled = points.length === 0;
-  renderGraph(getMeasurement(performance.now()));
+  renderHorizon();
 }
 
-function renderGraph(measurement) {
-  if (!graphWidth || !graphHeight) return;
-  const top = 10, bottom = graphHeight - 12;
-  const x = az => az * graphWidth / 360;
-  const y = el => top + (90 - el) * (bottom - top) / 180;
+function projectHorizonPoint(point, width, height, focalLength) {
+  const az = point.az * Math.PI / 180, el = point.el * Math.PI / 180;
+  const direction = [Math.sin(az) * Math.cos(el), Math.cos(az) * Math.cos(el), Math.sin(el)];
+  const dot = axis => direction.reduce((sum, value, i) => sum + value * axis[i], 0);
+  const depth = dot(cameraPose.forward);
+  if (depth <= 0.05) return null;
+  const angle = ((screen.orientation && screen.orientation.angle) || window.orientation || 0) * Math.PI / 180;
+  const right = dot(cameraPose.right), up = dot(cameraPose.up);
+  return {
+    x: width / 2 + focalLength * (Math.cos(angle) * right + Math.sin(angle) * up) / depth,
+    y: height / 2 - focalLength * (-Math.sin(angle) * right + Math.cos(angle) * up) / depth
+  };
+}
+
+function renderHorizon() {
+  if (!cameraPose || !cameraReady || cameraError || sensorError ||
+      performance.now() - lastSensorTime > MAX_SAMPLE_GAP || !lastSensorTime ||
+      !video.videoWidth || !video.videoHeight || document.hidden) {
+    horizonOverlay.innerHTML = '';
+    return;
+  }
+  const { width, height } = horizonOverlay.getBoundingClientRect();
+  if (!width || !height) return;
+  horizonOverlay.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  // Match object-fit: cover, including the part of the camera image cropped off-screen.
+  const scale = Math.max(width / video.videoWidth, height / video.videoHeight);
+  const focalLength = scale * video.videoWidth / (2 * Math.tan(Number(cameraFov.value) * Math.PI / 360));
+  const project = point => projectHorizonPoint(point, width, height, focalLength);
   const sorted = [...points].sort((a, b) => a.az - b.az);
-  let lines = '';
-  for (let i = 1; i < sorted.length; i++) {
-    const a = sorted[i - 1], b = sorted[i];
-    if (b.az - a.az <= MAX_GRAPH_GAP) {
-      lines += `<line x1="${x(a.az)}" y1="${y(a.el)}" x2="${x(b.az)}" y2="${y(b.el)}"/>`;
+  let path = '';
+  for (let i = 0; i < sorted.length; i++) {
+    if (sorted.length < 2) break;
+    const a = sorted[i], b = sorted[(i + 1) % sorted.length];
+    const gap = b.az + (i === sorted.length - 1 ? 360 : 0) - a.az;
+    if (gap < 0 || gap > MAX_HORIZON_GAP) continue;
+    const steps = Math.max(1, Math.ceil(gap));
+    let connected = false;
+    for (let step = 0; step <= steps; step++) {
+      const ratio = step / steps;
+      const projected = project({ az: a.az + gap * ratio, el: a.el + (b.el - a.el) * ratio });
+      if (!projected) {
+        connected = false;
+        continue;
+      }
+      path += `${connected ? 'L' : 'M'}${projected.x},${projected.y}`;
+      connected = true;
     }
   }
-  if (sorted.length > 1) {
-    const a = sorted[sorted.length - 1], b = sorted[0];
-    const gap = b.az + 360 - a.az;
-    if (gap > 0 && gap <= MAX_GRAPH_GAP) {
-      const edgeY = y(a.el + (b.el - a.el) * (360 - a.az) / gap);
-      lines += `<line x1="${x(a.az)}" y1="${y(a.el)}" x2="${graphWidth}" y2="${edgeY}"/>`;
-      lines += `<line x1="0" y1="${edgeY}" x2="${x(b.az)}" y2="${y(b.el)}"/>`;
-    }
-  }
-  const markers = sorted.map(p => `<circle cx="${x(p.az)}" cy="${y(p.el)}" r="2.5"/>`).join('');
-  const current = measurement ?
-    `<line x1="${x(measurement.az)}" y1="${top}" x2="${x(measurement.az)}" y2="${bottom}" stroke="#00e5ff" stroke-width="1" stroke-dasharray="3 3"/>` : '';
-  graph.innerHTML = `
-    <path d="M0 ${top}H${graphWidth} M0 ${y(0)}H${graphWidth} M0 ${bottom}H${graphWidth}" stroke="rgba(255,255,255,0.3)" stroke-width="0.5"/>
-    ${current}
-    <g fill="none" stroke="#00e676" stroke-width="1.5">${lines}</g>
-    <g fill="#00e676">${markers}</g>
-    <text x="2" y="${top}">+90°</text><text x="2" y="${y(0)}">0°</text><text x="2" y="${bottom}">−90°</text>
-    <text x="0" y="${graphHeight - 1}">N 0°</text>
-    <text x="${x(90)}" y="${graphHeight - 1}" text-anchor="middle">E</text>
-    <text x="${x(180)}" y="${graphHeight - 1}" text-anchor="middle">S</text>
-    <text x="${x(270)}" y="${graphHeight - 1}" text-anchor="middle">${t('west')}</text>
-    <text x="${graphWidth}" y="${graphHeight - 1}" text-anchor="end">360°</text>`;
+  const markers = sorted.map(point => {
+    const p = project(point);
+    return p && p.x >= 0 && p.x <= width && p.y >= 0 && p.y <= height ?
+      `<circle cx="${p.x}" cy="${p.y}" r="4"/>` : '';
+  }).join('');
+  horizonOverlay.innerHTML = `<path d="${path}" fill="none" stroke="#001a0b" stroke-width="5"/>
+    <path d="${path}" fill="none" stroke="#00e676" stroke-width="2"/>
+    <g fill="#00e676" stroke="#001a0b" stroke-width="1.5">${markers}</g>`;
 }
 
-function resizeGraph() {
-  const rect = graph.getBoundingClientRect();
-  graphWidth = rect.width;
-  graphHeight = rect.height;
-  if (!graphWidth || !graphHeight) return;
-  graph.setAttribute('viewBox', `0 0 ${graphWidth} ${graphHeight}`);
-  renderGraph(getMeasurement(performance.now()));
-}
+cameraFov.addEventListener('input', () => {
+  document.getElementById('fov-value').textContent = `${cameraFov.value}°`;
+  renderHorizon();
+});
 
 // ── Camera ──────────────────────────────────────────────────────────────────
 async function startCamera() {
@@ -877,13 +945,16 @@ function handleOrientation(e) {
     if (now - lastSensorTime <= SENSOR_TIMEOUT && sensorSource === 'absolute') return;
     if (now - lastSensorTime <= SENSOR_TIMEOUT && source !== 'absolute') return;
     samples = [];
+    stableReadings = [];
   }
 
   const beta = e.beta * Math.PI / 180;
   const gamma = e.gamma * Math.PI / 180;
   const horizontal = Math.hypot(Math.sin(gamma), Math.sin(beta) * Math.cos(gamma));
   if (horizontal < 0.1) {
+    cameraPose = null;
     samples = [];
+    stableReadings = [];
     lastSensorTime = 0;
     verticalSensorTime = now;
     updateHUD();
@@ -900,12 +971,36 @@ function handleOrientation(e) {
     const north = -Math.sin(alpha) * Math.sin(gamma) + Math.cos(alpha) * Math.sin(beta) * Math.cos(gamma);
     az = normalize(Math.atan2(east, north) * 180 / Math.PI);
   }
+  const alpha = (Number.isFinite(e.alpha) ? e.alpha : 0) * Math.PI / 180;
+  const ca = Math.cos(alpha), sa = Math.sin(alpha);
+  const cb = Math.cos(beta), sb = Math.sin(beta);
+  const cg = Math.cos(gamma), sg = Math.sin(gamma);
+  cameraPose = {
+    right: [ca * cg - sa * sb * sg, sa * cg + ca * sb * sg, -cb * sg],
+    up: [-sa * cb, ca * cb, sb],
+    forward: [-ca * sg - sa * sb * cg, -sa * sg + ca * sb * cg, -cb * cg]
+  };
+  if (webkitHeading) {
+    const heading = Math.atan2(cameraPose.forward[0], cameraPose.forward[1]);
+    const correction = az * Math.PI / 180 - heading;
+    for (const axis of ['right', 'up', 'forward']) {
+      const [east, north, vertical] = cameraPose[axis];
+      cameraPose[axis] = [
+        Math.cos(correction) * east + Math.sin(correction) * north,
+        -Math.sin(correction) * east + Math.cos(correction) * north,
+        vertical
+      ];
+    }
+  }
   if (now - lastSensorTime > MAX_SAMPLE_GAP) samples = [];
   sensorSource = source;
   lastSensorTime = now;
   sensorError = '';
   samples.push({ az, el, time: now });
   samples = samples.filter(p => now - p.time <= SAMPLE_WINDOW);
+  const measurement = getMeasurement(now);
+  stableReadings = stableReadings.filter(p => now - p.time <= PRE_TAP_MAX_AGE);
+  if (measurement && measurement.stable) stableReadings.push({ ...measurement, time: now });
   updateHUD();
 }
 
@@ -980,12 +1075,7 @@ async function startSensors() {
 }
 
 // ── Capture ──────────────────────────────────────────────────────────────────
-captureButton.addEventListener('click', () => {
-  const measurement = getMeasurement(performance.now());
-  if (!cameraReady || cameraError || sensorError || !measurement || !measurement.stable) {
-    updateHUD();
-    return;
-  }
+function saveMeasurement(measurement) {
   const az = normalize(Number(measurement.az.toFixed(1)));
   const el = Number(measurement.el.toFixed(1));
   points.push({ az, el });
@@ -994,6 +1084,35 @@ captureButton.addEventListener('click', () => {
   // Flash feedback
   flash.classList.add('on');
   setTimeout(() => flash.classList.remove('on'), 120);
+}
+
+function getPreTapReading(now) {
+  return [...stableReadings].reverse().find(p =>
+    now - p.time >= PRE_TAP_GUARD && now - p.time <= PRE_TAP_MAX_AGE) || null;
+}
+
+captureButton.addEventListener('pointerdown', e => {
+  if (e.isPrimary && e.button === 0) pointerReading = getPreTapReading(performance.now());
+});
+captureButton.addEventListener('pointercancel', () => { pointerReading = null; });
+captureButton.addEventListener('click', e => {
+  if (captureDeadline) return;
+  const now = performance.now();
+  const reading = e.detail === 0 ? getPreTapReading(now) : pointerReading;
+  pointerReading = null;
+  captureNotice = '';
+  if (cameraReady && !cameraError && !sensorError && !document.hidden &&
+      lastSensorTime > 0 && now - lastSensorTime <= MAX_SAMPLE_GAP) {
+    if (reading && now - reading.time <= PRE_TAP_MAX_AGE) {
+      saveMeasurement(reading);
+    } else {
+      samples = [];
+      stableReadings = [];
+      captureDeadline = now + CAPTURE_TIMEOUT;
+      setTimeout(updateHUD, CAPTURE_TIMEOUT);
+    }
+  }
+  updateHUD();
 });
 
 undoButton.addEventListener('click', () => {
@@ -1121,6 +1240,9 @@ retryButton.addEventListener('click', start);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     samples = [];
+    stableReadings = [];
+    pointerReading = null;
+    cameraPose = null;
     lastSensorTime = 0;
     verticalSensorTime = 0;
     lastMotionTime = 0;
@@ -1128,8 +1250,8 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 setInterval(updateHUD, 250);
-window.addEventListener('resize', resizeGraph);
-resizeGraph();
+window.addEventListener('resize', renderHorizon);
+video.addEventListener('resize', renderHorizon);
 const browserLanguage = (navigator.language || 'en').split('-')[0].toLowerCase();
 setLanguage(Object.prototype.hasOwnProperty.call(translations, browserLanguage) ? browserLanguage : 'en');
 </script>
