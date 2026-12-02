@@ -20,10 +20,12 @@ Solar Mask Generator is a free, open-source alternative that runs directly in yo
 
 - 📷 **Live camera viewfinder** with crosshair reticle and corner brackets
 - 🧭 **Real-time compass** — animated rose with needle, updates live
-- 📐 **Azimuth & elevation readout** — degrees, 0.1° precision
-- 💾 **One-tap capture** — records the current azimuth/elevation pair
-- 📋 **Points review** — view, delete individual points before export
-- 📥 **CSV export** — sorted by azimuth, directly compatible with Solar Mask and PVGIS
+- 📐 **Azimuth & elevation readout** — displayed to 0.1° (not a guarantee of accuracy)
+- 💾 **Steady capture** — averages recent orientation readings when the phone is held still
+- 📈 **Live horizon graph** — shows recorded points, nearby segments, and the current heading
+- 📋 **Points review** — undo the latest point or delete individual points before export
+- 📥 **CSV export** — copy or download points sorted by azimuth, compatible with Solar Mask and PVGIS
+- 🌐 **English and French** — follows the browser language when supported, otherwise defaults to English
 - 🌗 **Dark tactical UI** — designed for outdoor use in bright sunlight
 - 📦 **Single HTML file** — no dependencies, no install, works offline
 
@@ -32,30 +34,34 @@ Solar Mask Generator is a free, open-source alternative that runs directly in yo
 ### 1 — Open the app
 Go to [Solar Mask Generator](https://38decibel.github.io/Solar-Mask-Generator/) with your smartphone (Android or iOS).
 
+Choose **English** or **Français** from the language selector. The initial language follows your browser if it is English or French; otherwise it is English. The selection applies for the current page session.
+
 > You can also add it to your home screen for a full-screen, app-like experience:
 > - **Android**: Chrome → ⋮ → *Add to Home Screen*
 > - **iOS**: Safari → Share → *Add to Home Screen*
 
 ### 2 — Grant permissions
 
-Tap **Démarrer**. The app will request:
+Tap **Start**. The app will request:
 - **Camera** — for the live viewfinder
-- **Motion & Orientation** — for azimuth and elevation (iOS 13+ requires explicit permission)
+- **Motion & Orientation** — for azimuth, elevation and motion detection (iOS 13+ requires explicit permission)
 
 ### 3 — Survey the horizon
 
-Walk around your measurement point (pool edge, terrace, rooftop…) and:
+Stay at your measurement point (pool edge, terrace, rooftop…) and turn to survey the horizon:
 
 1. Aim the crosshair at the top of each obstacle on the skyline
-2. Wait for the readings to stabilise
-3. Tap **Enregistrer** to capture the point — a flash confirms the capture
+2. Hold still until the status says **Steady — ready to record**
+3. Tap **Record** to capture the point — a flash confirms the capture
 4. Repeat every 10–15° around the full 360°, adding more points where the horizon is complex
 
-> **Tip:** Hold the phone in portrait orientation, as you would to take a photo. The elevation reading is 0° when the phone is perfectly horizontal; positive values mean the obstacle is above the horizon.
+> **Tip:** Hold the phone as you would to take a photo. The elevation is 0° when the rear camera points horizontally; positive values mean the obstacle is above the horizon. If rotation-rate data is unavailable or its permission is denied, the status says **orientation only** and stability is assessed from orientation readings alone.
+
+The graph shows elevation from −90° to +90° and azimuth from north (0°) through east, south and west back to north (360°). The cyan line is your current heading; green dots are captured points. Only points at most 30° apart are connected, so gaps remain visible, including across north. **Undo** removes the most recently captured point.
 
 ### 4 — Export
 
-Tap **CSV** to review your points (sorted by azimuth). Delete any outliers, then tap **⬇ Télécharger CSV** to save the file.
+Tap **CSV** to review your points (sorted by azimuth). Delete any outliers, then tap **Copy CSV** to paste the data into Solar Mask, or **⬇ Download CSV** to save the file. If clipboard access is unavailable, select and copy the displayed CSV text manually.
 
 ## Output Format
 
@@ -81,9 +87,9 @@ azimuth,elevation
 | Platform | Browser | Camera | Compass | Notes |
 |----------|---------|--------|---------|-------|
 | Android | Chrome | ✅ | ✅ | No permission prompt needed |
-| iOS 13+ | Safari | ✅ | ✅ | Tap *Démarrer* to grant orientation permission |
+| iOS 13+ | Safari | ✅ | ✅ | Tap *Start* to grant orientation permission |
 | iOS 13+ | Chrome | ✅ | ⚠️ | Orientation may be limited in Chrome on iOS |
-| Desktop | Any | ✅ | ❌ | Camera works; compass shows 0° (no gyroscope) |
+| Desktop | Any | ✅ | ❌ | Capture requires an absolute heading and a live camera |
 
 > For best results, use **Chrome on Android** or **Safari on iOS**.
 
@@ -98,7 +104,9 @@ azimuth,elevation
 
 ## Integration with Solar Mask
 
-Once exported, place your CSV file in `/config/solar_masks/` on your Home Assistant instance and reference it in your `configuration.yaml`:
+In Home Assistant, add the Solar Mask integration and paste the copied CSV into its horizon data field. You can also reconfigure an existing UI-configured zone to replace its data.
+
+Alternatively, for legacy YAML configuration, place the downloaded CSV file in `/config/solar_masks/` and reference it in your `configuration.yaml`:
 
 ```yaml
 solar_mask:
@@ -106,7 +114,7 @@ solar_mask:
     mask_file: /config/solar_masks/pool.csv
 ```
 
-The Solar Mask integration will automatically pick up the file on the next restart and create all entities for that zone.
+For YAML configuration, the Solar Mask integration picks up the file on the next restart and creates the entities for that zone.
 
 For a visual confirmation, the [Solar Mask Card](https://github.com/38decibel/Solar-Mask-Card) will display your measured horizon overlaid with the sun's trajectories.
 
@@ -116,17 +124,21 @@ The app uses three standard browser APIs:
 
 - **`getUserMedia`** — camera access (rear-facing, highest available resolution)
 - **`DeviceOrientationEvent`** — compass heading and tilt angle
-  - iOS: uses `webkitCompassHeading` (true north, auto-calibrated)
-  - Android: derives heading from `alpha` rotation axis
+  - iOS: uses `webkitCompassHeading` and orientation angles
+  - Android: calculates the rear camera direction from the full absolute orientation
+  - Recent readings must be fresh and stable before capture; relative-only orientation is not accepted
+- **`DeviceMotionEvent`** — when available and permitted, rotation rate also prevents capture while the phone is moving
 - **`Blob` + `URL.createObjectURL`** — client-side CSV download, no server involved
 
 All data stays on your device. Nothing is sent anywhere.
 
 ## Limitations
 
-- Compass accuracy depends on your device hardware and local magnetic environment. Typical consumer phone accuracy is ±2–5°, which is sufficient for solar mask purposes.
-- The app does not correct for magnetic declination — on most devices, `webkitCompassHeading` (iOS) already uses true north. On Android, accuracy may vary slightly.
-- If your browser does not support `DeviceOrientationEvent` (some desktop browsers, some privacy-focused browsers), compass and elevation will read 0°. The camera and CSV export still work.
+- Compass accuracy depends on your device hardware and local magnetic environment; a stable reading can still be inaccurate.
+- The app does not correct for magnetic declination. North reference and accuracy depend on the device and browser; Apple's `webkitCompassHeading` is documented relative to magnetic north.
+- Camera and orientation access generally require HTTPS and browser permissions. If either the camera or an absolute heading is unavailable, capture is disabled and the app offers a retry.
+- The rear camera is assumed to align with the back of the device. Lens alignment and sensor calibration can introduce systematic errors. Near-vertical camera directions do not have a reliable azimuth and cannot be captured.
+- Points are kept only in the current page; export them before closing or refreshing it.
 
 ## Related Projects
 
