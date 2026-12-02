@@ -65,6 +65,7 @@
     display: flex; flex-direction: column;
     justify-content: space-between;
   }
+  #video, #horizon-overlay, #reticle, #hud { height: 100dvh; }
 
   /* Top bar */
   #top-bar {
@@ -680,6 +681,8 @@ let sensorError = '';
 let cameraError = '';
 let cameraReady = false;
 let cameraStartedAt = 0;
+let appStarted = false;
+let resumingCamera = false;
 let starting = false;
 let orientationAttached = false;
 let orientationPermissionGranted = false;
@@ -896,6 +899,19 @@ cameraFov.addEventListener('input', () => {
 });
 
 // ── Camera ──────────────────────────────────────────────────────────────────
+async function playCamera() {
+  try {
+    await video.play();
+    cameraReady = video.readyState >= 2 && !video.paused;
+    cameraError = '';
+  } catch (err) {
+    console.warn('Camera playback error:', err);
+    cameraReady = false;
+    cameraError = 'cameraDisplay';
+  }
+  updateHUD();
+}
+
 async function startCamera() {
   if (video.srcObject && cameraReady && !cameraError &&
       video.srcObject.getVideoTracks().some(track => track.readyState === 'live')) return;
@@ -922,14 +938,38 @@ async function startCamera() {
     video.srcObject = stream;
     cameraError = '';
     tracks.forEach(track => track.addEventListener('ended', () => {
+      if (video.srcObject !== stream) return;
       cameraReady = false;
       cameraError = 'cameraEnded';
       updateHUD();
     }));
+    await playCamera();
   } catch(e) {
     console.warn('Camera error:', e);
     cameraReady = false;
     cameraError = 'cameraAccess';
+  }
+}
+
+async function resumeCamera() {
+  if (!appStarted || document.hidden || starting || resumingCamera) return;
+  resumingCamera = true;
+  cameraReady = false;
+  updateHUD();
+  try {
+    const stream = video.srcObject;
+    if (stream && !cameraError &&
+        stream.getVideoTracks().some(track => track.readyState === 'live')) {
+      // Reattach to restore the video surface after mobile browsers suspend it.
+      video.srcObject = null;
+      video.srcObject = stream;
+      await playCamera();
+    } else {
+      await startCamera();
+    }
+  } finally {
+    resumingCamera = false;
+    updateHUD();
   }
 }
 
@@ -1126,7 +1166,7 @@ function generateCSV() {
   // Sort by azimuth
   const sorted = [...points].sort((a, b) => a.az - b.az);
   const header = 'azimuth,elevation\n';
-  const rows   = sorted.map(p => `${p.az},${p.el}`).join('\n');
+  const rows   = sorted.map(p => `${fmt(p.az)},${fmt(p.el)}`).join('\n');
   return header + rows;
 }
 
@@ -1216,8 +1256,9 @@ function renderModal() {
 
 // ── Start ────────────────────────────────────────────────────────────────────
 async function start() {
-  if (starting) return;
+  if (starting || resumingCamera) return;
   starting = true;
+  appStarted = true;
   permScreen.style.display = 'none';
   await startSensors();
   await startCamera();
@@ -1227,7 +1268,11 @@ async function start() {
 }
 
 video.addEventListener('loadeddata', () => {
-  cameraReady = true;
+  cameraReady = !video.paused;
+  updateHUD();
+});
+video.addEventListener('pause', () => {
+  cameraReady = false;
   updateHUD();
 });
 video.addEventListener('error', () => {
@@ -1239,6 +1284,7 @@ document.getElementById('btn-start').addEventListener('click', start);
 retryButton.addEventListener('click', start);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    cameraReady = false;
     samples = [];
     stableReadings = [];
     pointerReading = null;
@@ -1247,7 +1293,12 @@ document.addEventListener('visibilitychange', () => {
     verticalSensorTime = 0;
     lastMotionTime = 0;
     updateHUD();
+  } else {
+    resumeCamera();
   }
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted) resumeCamera();
 });
 setInterval(updateHUD, 250);
 window.addEventListener('resize', renderHorizon);
