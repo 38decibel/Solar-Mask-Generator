@@ -1219,12 +1219,21 @@ copyButton.addEventListener('click', async () => {
 document.getElementById('btn-close-modal').addEventListener('click', () => modal.classList.remove('open'));
 
 // ── Reset ────────────────────────────────────────────────────────────────────
-document.getElementById('btn-reset').addEventListener('click', () => {
+document.getElementById('btn-reset').addEventListener('click', async () => {
   if (points.length === 0) return;
+  captureDeadline = 0;
   if (confirm(t(points.length === 1 ? 'resetOne' : 'resetMany', { count: points.length }))) {
     points = [];
     updateBar();
   }
+  samples = [];
+  stableReadings = [];
+  pointerReading = null;
+  cameraPose = null;
+  lastSensorTime = 0;
+  verticalSensorTime = 0;
+  lastMotionTime = 0;
+  await resumeCamera();
 });
 
 // ── Modal table ──────────────────────────────────────────────────────────────
